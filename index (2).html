@@ -1,0 +1,379 @@
+<!doctype html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bankautomaat</title>
+<style>
+:root{--bg:#eaf1ec;--card:#fff;--fg:#14261d;--mut:#5b6e63;--line:#c9d8ce;--acc:#c4262e;--lcd:#10281d;--lcdfg:#8dffb4}
+@media(prefers-color-scheme:dark){:root{--bg:#0e1813;--card:#17241d;--fg:#e8f2ec;--mut:#93a89c;--line:#2c4035;--acc:#e5484f;color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px system-ui,sans-serif;padding:12px 16px 60px}
+main{max-width:520px;margin:auto;display:grid;gap:12px}
+h1{font-size:22px;margin:0}h2{font-size:17px;margin:0 0 8px}
+section{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;min-width:0}
+button,select,input{font:inherit;color:var(--fg);background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px;min-width:0}
+button{cursor:pointer;font-weight:600}
+button.go{background:var(--acc);border-color:var(--acc);color:#fff}
+.row{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}.row>*{flex:1 1 90px}
+.players{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.players button{text-align:left}.players .on{outline:3px solid var(--acc)}
+.players b{display:block;font:700 22px ui-monospace,monospace}
+.lcd{background:var(--lcd);color:var(--lcdfg);font:700 18px ui-monospace,monospace;border-radius:8px;padding:12px;overflow-wrap:anywhere;min-height:48px}
+.bit{font-size:30px;padding:14px}
+.mut{color:var(--mut);font-size:14px}
+.band{height:12px;border-radius:6px;margin-bottom:8px}
+.lv{display:grid;grid-template-columns:repeat(5,1fr);gap:4px;text-align:center;font-size:13px;margin-top:8px}
+.lv span{border:1px solid var(--line);border-radius:6px;padding:4px 0}.lv .on{background:var(--acc);color:#fff}
+ul{list-style:none;margin:0;padding:0}li{padding:4px 0;border-bottom:1px solid var(--line)}
+summary{cursor:pointer;font-weight:600}
+.bord{display:grid;grid-template-columns:repeat(10,minmax(0,1fr));grid-auto-rows:minmax(42px,auto);gap:2px;margin-top:8px}
+.vak{border:1px solid var(--line);border-radius:4px;font-size:11px;line-height:1.1;text-align:center;overflow:hidden;min-width:0;padding-bottom:2px}
+.vak i{display:block;height:6px}.vak small{display:block;font-size:10px;font-weight:700;color:#fff}
+.pion{display:inline-block;width:14px;height:14px;border-radius:50%;color:#fff;font:700 10px/14px system-ui}
+.midden{grid-area:2/2/10/10;align-self:center;text-align:center;font-size:14px}
+</style>
+</head>
+<body>
+<main>
+<h1>🏦 Bankautomaat</h1>
+<div class="lcd" id="msg" role="status"></div>
+<div id="app" style="display:grid;gap:12px"></div>
+</main>
+<script>
+const KEY='bankautomaat-v1';
+const COL=['#8b5a2b','#8fd0f0','#d6408c','#f08a1d','#d62828','#f4d000','#1f9d55','#1e3a8a'];
+// naam, kleurset, aankoopprijs
+const ST=[['Dorpsstraat',0,60],['Brink',0,60],['Steenstraat',1,100],['Ketelstraat',1,100],['Velperplein',1,120],['Barteljorisstraat',2,140],['Zijlweg',2,140],['Houtstraat',2,160],['Neude',3,180],['Biltstraat',3,180],['Vreeburg',3,200],['A-Kerkhof',4,220],['Grote Markt',4,220],['Herestraat',4,240],['Spui',5,260],['Plein',5,260],['Lange Poten',5,280],['Hofplein',6,300],['Blaak',6,300],['Coolsingel',6,320],['Leidsestraat',7,350],['Kalverstraat',7,400]];
+// Geschatte huren: aanpassen kan in de app bij elke straat
+const defRent=(p,i)=>[.6,0,1.5,2,2.5].map((f,l)=>l===1?(i===8?210:p+20):Math.round(p*f/10)*10);
+// Eigen kaarten, niet de originele Hasbro-teksten
+const EV=[['Straatfeest! Kies een straat: huur +1 (ook de buren).','up',1],['Wegwerkzaamheden. Kies een straat: huur -1 (ook de buren).','down',1],['Nieuw park. Kies een straat: huur +1.','up',0],['Lekkage. Kies een straat: huur -1.','down',0],['Je wint een prijsvraag: ontvang 150.','money',150],['Belastingteruggave: ontvang 100.','money',100],['Verjaardagscadeau van de bank: ontvang 50.','money',50],['Te hard gereden: betaal 50.','money',-50],['Tandartsrekening: betaal 100.','money',-100],['Dakreparatie: betaal 150.','money',-150],['Betrapt! Ga direct naar de gevangenis.','jail'],['Opknapbeurt. Kies een straat: huur +1 (ook de buren).','up',1]];
+
+// bord van 36 vakjes: 4 hoeken en 4 zijden van 8. S = straat, e = gebeurtenis, l = locatie
+const CORNER=['start','jail','park','gojail'];
+const DEF='SeSeSSlS'+'SeSSSSlS'+'SeSSSSlS'+'SeSSeSlS';
+let layout=DEF;
+try{const x=localStorage.getItem('bankautomaat-v1-bordfoto');if(x&&x.length===32)layout=x}catch(e){}
+let draft=layout,BOARD;
+function build(){let n=0;BOARD=[];for(let k=0;k<36;k++){if(k%9===0)BOARD.push(CORNER[k/9]);else{const c=layout[k-1-Math.floor(k/9)];BOARD.push(c==='S'?n++:c)}}}
+build();
+const TYPE={S:'Straat',e:'Gebeurtenis',l:'Locatie'};
+const SPEC={start:'Start',jail:'Gevangenis / op bezoek',park:'Vrij parkeren',gojail:'Naar de gevangenis'};
+const sq=k=>BOARD[k];
+const sqName=k=>typeof sq(k)==='number'?(sq(k)+1)+'. '+ST[sq(k)][0]:SPEC[sq(k)]||TYPE[sq(k)];
+const where=p=>p.jail?'In de gevangenis':sqName(p.pos||0);
+const posOf=i=>BOARD.indexOf(i);
+
+let S=null,cur=null,code='',hist=[],mode='code';
+try{mode=localStorage.getItem('bankautomaat-v1-mode')==='prog'?'prog':'code'}catch(e){}
+function setMode(m){mode=m;cur=null;code='';try{localStorage.setItem(KEY+'-mode',m)}catch(e){}say(m==='code'?'Scannen met 1 en 0.':'Kiezen en trekken in het programma.');render()}
+try{S=JSON.parse(localStorage.getItem(KEY))}catch(e){}
+let codes={},rents={};
+try{codes=JSON.parse(localStorage.getItem(KEY+'-codes'))||{};rents=JSON.parse(localStorage.getItem(KEY+'-rents'))||{}}catch(e){}
+const put=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}};
+const $=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/[&<>"]/g,c=>'&#'+c.charCodeAt(0)+';');
+const M=n=>'M'+n;
+const rent=i=>rents[i]||defRent(ST[i][2],i);
+const me=()=>S.p[S.turn];
+function say(t){$('msg').textContent=t}
+function snap(){hist.push(JSON.stringify(S));if(hist.length>30)hist.shift()}
+function done(t){put(KEY,S);say(t);render()}
+const b=(label,fn,cls='')=>`<button class="${cls}" onclick="${fn}">${label}</button>`;
+const opts=sel=>ST.map((s,i)=>`<option value="${i}" ${i===sel?'selected':''}>${i+1}. ${s[0]}</option>`).join('');
+const cardName=id=>id[0]==='s'?ST[+id.slice(1)][0]:id[0]==='e'?'Gebeurtenis '+(+id.slice(1)+1):'Bankpas '+(+id.slice(1)+1);
+
+function start(){
+  const n=[0,1,2,3].map(i=>$('n'+i).value.trim()).filter(Boolean);
+  if(n.length<2)return say('Vul minstens 2 namen in.');
+  S={v:36,p:n.map(name=>({name,m:1500,jail:false})),st:ST.map(()=>({o:null,l:1})),sets:[],turn:0,over:false};
+  hist=[];cur=null;done(n[0]+' begint. Iedereen heeft M1500.');
+}
+/* ---- lopen ---- */
+function arrive(){
+  const p=me(),k=p.pos,t=sq(k);
+  cur=null;
+  let m=p.name+' staat op '+sqName(k)+'.';
+  if(typeof t==='number')cur={type:'s',i:t};
+  else if(t==='e'){if(mode==='prog'){cur={type:'d',i:Math.floor(Math.random()*EV.length)}}else m+=' Pak een kaart en scan hem.'}
+  else if(t==='l')cur={type:'loc'};
+  else if(t==='gojail'){p.jail=true;p.pos=9;p.tries=0;m=p.name+' gaat naar de gevangenis.'}
+  done(m);
+}
+function advance(n){
+  const p=me(),old=p.pos||0;
+  p.pos=(old+n)%36;
+  const passed=old+n>=36;
+  if(passed)p.m+=200;
+  arrive();
+  if(passed)say($('msg').textContent+' Langs START: +M200.');
+}
+function move(){
+  const n=Math.round(+$('steps').value),dbl=$('dbl').checked,p=me();
+  if(!(n>=2&&n<=12))return say('Vul 2 tot 12 stappen in.');
+  snap();
+  if(p.jail){
+    if(dbl){p.jail=false;return advance(n)}
+    p.tries=(p.tries||0)+1;
+    if(p.tries<3){cur=null;return done(p.name+' blijft zitten (poging '+p.tries+' van 3).')}
+    const out=()=>{p.jail=false;advance(n)};
+    if(pay(100,null,out))out();
+    return;
+  }
+  S.dbl=dbl?(S.dbl||0)+1:0;
+  if(S.dbl===3){S.dbl=0;p.jail=true;p.pos=9;p.tries=0;cur=null;return done('3 keer dubbel: naar de gevangenis.')}
+  advance(n);
+}
+function next(){S.dbl=0;cur=null;pick((S.turn+1)%S.p.length)}
+function fly(){
+  const n=Math.round(+$('fly').value);
+  if(!(n>=1&&n<=22))return say('Vul een straatnummer van 1 tot 22 in.');
+  snap();
+  const go_=()=>{me().pos=posOf(n-1);cur={type:'s',i:n-1};done(me().name+' vliegt naar '+ST[n-1][0]+'.')};
+  if(pay(100,null,go_))go_();
+}
+// eigen huisregel: van een locatievakje naar een ander locatievakje
+const near=k=>{for(let j=1;j<36;j++){const t=sq((k+j)%36);if(typeof t==='number')return ST[t][0]}};
+const locs=()=>BOARD.map((x,k)=>k).filter(k=>sq(k)==='l'&&k!==(me().pos||0));
+function flyLoc(){
+  const k=+$('floc').value;
+  snap();
+  const go_=()=>{me().pos=k;cur=null;done(me().name+' gaat naar de locatie op vak '+k+'.')};
+  if(pay(100,null,go_))go_();
+}
+function setPos(){
+  snap();const p=me();p.pos=+$('pos').value;p.jail=false;cur=null;done(p.name+' staat nu op '+sqName(p.pos)+'.');
+}
+function setType(k,v){draft=draft.slice(0,k)+v+draft.slice(k+1);const n=draft.split('S').length-1;$('count').textContent=n+' van 22 straten'}
+function saveBoard(){
+  const n=draft.split('S').length-1;
+  if(n!==22)return say('Je hebt '+n+' straten, het moeten er 22 zijn.');
+  layout=draft;try{localStorage.setItem(KEY+'-bordfoto',layout)}catch(e){}
+  build();cur=null;say('Bord opgeslagen.');render();
+}
+
+/* ---- huisnummer ---- */
+function openNr(){
+  const n=Math.round(+$('nr').value);
+  if(!(n>=1&&n<=22))return say('Vul een nummer van 1 tot 22 in.');
+  open_('s'+(n-1));
+}
+function house(i,d){
+  const s=S.st[i];
+  snap();s.l=Math.max(1,Math.min(5,s.l+d));done(ST[i][0]+': huisje op niveau '+s.l+'.');
+}
+function sell(i){
+  const s=S.st[i],o=S.p[s.o];
+  snap();o.m+=ST[i][2];S.st[i]={o:null,l:1};cur=null;
+  done(o.name+' verkoopt '+ST[i][0]+' voor '+M(ST[i][2])+'.');
+}
+
+function pick(i){if(i!==S.turn)S.dbl=0;S.turn=i;done(me().name+' is aan de beurt.')}
+
+/* ---- kaarten scannen ---- */
+function bit(x){if(code.length<32)code+=x;$('code').textContent=code}
+function wis(){code=code.slice(0,-1);$('code').textContent=code||'...'}
+function scan(){
+  if(!code)return say('Voer eerst de code in met 1 en 0.');
+  const id=codes[code];
+  if(id){code='';return open_(id)}
+  cur={type:'link',code};code='';say('Nieuwe code. Welke kaart is dit?');render();
+}
+function link(){
+  const id=$('linkid').value,c=cur.code;
+  for(const k in codes)if(codes[k]===id)delete codes[k];
+  codes[c]=id;put(KEY+'-codes',codes);open_(id);
+}
+function open_(id){
+  const n=+id.slice(1);
+  if(id[0]==='p'){if(!S.p[n])return say('Die bankpas doet niet mee.');cur=null;return pick(n)}
+  cur={type:id[0],i:n};say(cardName(id)+' gescand.');render();
+}
+function draw(){const i=Math.floor(Math.random()*EV.length);cur={type:'d',i};say(me().name+' trekt een kaart.');render()}
+
+/* ---- betalen ---- */
+// to: spelernummer of null (bank)
+function pay(amount,to,after){
+  const p=me();
+  if(p.m>=amount){p.m-=amount;if(to!==null)S.p[to].m+=amount;after&&after();return true}
+  cur={type:'debt',amount,to,who:S.turn,after:after||null};
+  say(p.name+' komt '+M(amount-p.m)+' tekort. Lever straten in.');render();return false;
+}
+function buy(i,price=ST[i][2]){
+  const p=me();
+  if(S.st[i].o!==null)return say('Deze straat is al verkocht.');
+  if(p.m<price)return say(p.name+' heeft niet genoeg geld.');
+  snap();p.m-=price;S.st[i]={o:S.turn,l:1};
+  let t=p.name+' koopt '+ST[i][0]+' voor '+M(price)+'.';
+  const g=ST[i][1],set=ST.map((s,j)=>j).filter(j=>ST[j][1]===g);
+  if(!S.sets.includes(g)&&set.every(j=>S.st[j].o!==null)){
+    const up=new Set(set.map(j=>S.st[j].o)).size===1?2:1;
+    set.forEach(j=>S.st[j].l=Math.min(5,S.st[j].l+up));S.sets.push(g);
+    t+=' Kleurset compleet: huur +'+up+'!';
+  }
+  cur=null;done(t);
+}
+function land(i){
+  const s=S.st[i],p=me();
+  if(s.o===S.turn){
+    if(p.jail)return say('In de gevangenis gaat je huur niet omhoog.');
+    snap();s.l=Math.min(5,s.l+1);cur=null;return done('Eigen straat: huurniveau '+s.l+'.');
+  }
+  const owner=S.p[s.o];
+  if(owner.jail)return say(owner.name+' zit vast: geen huur.');
+  const r=rent(i)[s.l-1];snap();
+  const fin=()=>{s.l=Math.min(5,s.l+1)};
+  if(pay(r,s.o,fin)){cur=null;done(p.name+' betaalt '+M(r)+' huur aan '+owner.name+'. Niveau nu '+s.l+'.')}
+}
+function auction(i){
+  const who=+$('aw').value,price=+$('ap').value;
+  if(S.p[who].jail)return say('Wie vastzit mag niet bieden.');
+  if(!(price>=0))return say('Vul een geldig bod in.');
+  const t=S.turn;S.turn=who;buy(i,price);S.turn=t;put(KEY,S);render();
+}
+function saveRent(i){
+  const v=[0,1,2,3,4].map(l=>+$('r'+l).value);
+  if(v.some(x=>!(x>=0)))return say('Vul geldige bedragen in.');
+  rents[i]=v;put(KEY+'-rents',rents);say('Huren opgeslagen.');render();
+}
+function go(){snap();me().m+=200;done(me().name+' krijgt M200 salaris.')}
+function location_(){snap();if(pay(100,null))done('M100 betaald. Verzet je pion en open de straat.')}
+function toJail(){snap();me().jail=true;me().pos=9;me().tries=0;cur=null;done(me().name+' gaat naar de gevangenis.')}
+function free(){snap();me().jail=false;done(me().name+' is vrij (dubbel gegooid).')}
+function bail(){snap();if(pay(100,null,()=>me().jail=false))done(me().name+' betaalt M100 en is vrij.')}
+function custom(sign){
+  const a=Math.round(+$('amt').value);
+  if(!(a>0))return say('Vul een bedrag in.');
+  snap();cur=null;
+  if(sign>0){me().m+=a;done(me().name+' ontvangt '+M(a)+'.')}
+  else if(pay(a,null))done(me().name+' betaalt '+M(a)+'.');
+}
+function rentChange(dir){
+  const i=+$('es').value,near=$('nb').checked;
+  const list=near?[(i+21)%22,i,(i+1)%22]:[i];
+  const hit=list.filter(j=>S.st[j].o!==null);
+  if(!hit.length)return say('Geen verkochte straat: er gebeurt niets.');
+  snap();hit.forEach(j=>S.st[j].l=Math.max(1,Math.min(5,S.st[j].l+dir)));
+  cur=null;done('Huur '+(dir>0?'omhoog':'omlaag')+': '+hit.map(j=>ST[j][0]+' ('+S.st[j].l+')').join(', '));
+}
+function evMoney(v){
+  snap();cur=null;
+  if(v>0){me().m+=v;done(me().name+' ontvangt '+M(v)+'.')}
+  else if(pay(-v,null))done(me().name+' betaalt '+M(-v)+'.');
+}
+
+/* ---- schulden en einde ---- */
+function settle(){
+  const d=cur,p=S.p[d.who];
+  const sel=[...document.querySelectorAll('.sell:checked')].map(x=>+x.value);
+  const total=p.m+sel.reduce((a,i)=>a+ST[i][2],0);
+  if(total<d.amount)return say('Nog niet genoeg. Kies meer straten.');
+  const streets=sel.reduce((a,i)=>a+ST[i][2],0);
+  sel.forEach(i=>S.st[i]=d.to===null?{o:null,l:1}:{o:d.to,l:S.st[i].l});
+  p.m=total-d.amount;
+  if(d.to!==null)S.p[d.to].m+=Math.max(0,d.amount-streets);
+  cur=null;done('Schuld betaald.');
+  if(d.after){d.after();put(KEY,S);render()}
+}
+function bankrupt(){
+  const d=cur;
+  const worth=S.p.map((p,k)=>{
+    const own=ST.map((s,i)=>i).filter(i=>S.st[i].o===k);
+    let w=p.m+own.reduce((a,i)=>a+ST[i][2],0);
+    if(d.to===k)w+=d.amount;
+    return{k,name:p.name,w,top:Math.max(-1,...own)};
+  }).filter(x=>x.k!==d.who).sort((a,b)=>b.w-a.w||b.top-a.top);
+  S.over={loser:S.p[d.who].name,list:worth};cur=null;done(worth[0].name+' wint!');
+}
+function undo(){
+  if(!hist.length)return say('Niets om terug te draaien.');
+  S=JSON.parse(hist.pop());cur=null;done('Laatste actie teruggedraaid.');
+}
+let arm=0;
+function reset(){
+  if(Date.now()-arm>4000){arm=Date.now();return say('Tik nog een keer op Nieuw spel om te wissen.')}
+  S=null;cur=null;put(KEY,S);say('Voer de namen in.');render();
+}
+
+/* ---- scherm ---- */
+const PC=['#c4262e','#1d63d8','#178344','#8a3ffc'];
+const pion=k=>`<span class="pion" style="background:${PC[k]}">${k+1}</span>`;
+function boardView(){
+  const cells=BOARD.map((t,k)=>{
+    const [row,col]=k<10?[10,10-k]:k<19?[19-k,1]:k<28?[1,k-17]:[k-26,10];
+    const street=typeof t==='number',owner=street?S.st[t].o:null;
+    const label=street?t+1:{start:'GO',jail:'⛓️',park:'P',gojail:'👮',e:'❓',l:'📍'}[t];
+    const tokens=S.p.map((p,n)=>(p.pos||0)===k?pion(n):'').join('');
+    return`<div class="vak" style="grid-area:${row}/${col}" title="${sqName(k)}" ${street?`onclick="open_('s${t}');scrollTo(0,0)"`:''}>${street?`<i style="background:${COL[ST[t][1]]}"></i>`:''}<b>${label}</b>${owner===null?'':`<small style="background:${PC[owner]}">niv ${S.st[t].l}</small>`}<div>${tokens}</div></div>`;
+  }).join('');
+  const legend=S.p.map((p,n)=>`<div>${pion(n)} ${esc(p.name)}</div>`).join('');
+  return`<section><h2>Bord</h2><p class="mut">Rondje = speler. Gekleurd balkje met niveau = gekocht door die speler. Tik op een straat om hem te openen.</p><div class="bord">${cells}<div class="midden">${legend}</div></div></section>`;
+}
+function panel(){
+  if(!cur)return'';
+  const close=b('Sluiten','cur=null;render()');
+  if(cur.type==='link'){
+    const all=[...ST.map((s,i)=>'s'+i),...Array.from({length:23},(_,i)=>'e'+i),'p0','p1','p2','p3'];
+    return`<section><h2>Code ${cur.code}</h2><p class="mut">Kies de kaart. Daarna onthoudt dit apparaat de code.</p><div class="row"><select id="linkid">${all.map(id=>`<option value="${id}">${cardName(id)}</option>`).join('')}</select></div><div class="row">${b('Koppel','link()','go')}${close}</div></section>`;
+  }
+  if(cur.type==='s'){
+    const i=cur.i,[name,g,price]=ST[i],s=S.st[i],r=rent(i),sold=s.o!==null;
+    let h=`<section><div class="band" style="background:${COL[g]}"></div><h2>${i+1}. ${name}</h2>
+    <div>${sold?'Van '+esc(S.p[s.o].name)+', huur '+M(r[s.l-1]):'Te koop voor '+M(price)}</div>
+    <div class="lv">${r.map((v,l)=>`<span class="${sold&&s.l===l+1?'on':''}">${l+1}<br>${v}</span>`).join('')}</div>`;
+    if(sold)h+=`<div class="row">${b(s.o===S.turn?'Eigen straat: niveau +1':esc(me().name)+' betaalt huur',`land(${i})`,'go')}${close}</div>`;
+    else h+=`<div class="row">${b(esc(me().name)+' koopt',`buy(${i})`,'go')}${close}</div>
+    <p class="mut">Of veilen:</p><div class="row"><select id="aw">${S.p.map((p,k)=>`<option value="${k}">${esc(p.name)}</option>`).join('')}</select><input id="ap" type="number" step="20" min="0" placeholder="Hoogste bod">${b('Verkoop',`auction(${i})`)}</div>`;
+    if(sold)h+=`<div class="row">${b('Huisje +1',`house(${i},1)`)}${b('Huisje -1',`house(${i},-1)`)}${b('Verkoop '+M(price),`sell(${i})`)}</div>`;
+    return h+`<details style="margin-top:8px"><summary>Huren aanpassen</summary><p class="mut">Neem de 5 bedragen van je eigendomsbewijs over.</p><div class="row">${r.map((v,l)=>`<input id="r${l}" type="number" value="${v}" aria-label="Niveau ${l+1}" style="flex-basis:60px">`).join('')}</div><div class="row">${b('Opslaan',`saveRent(${i})`)}</div></details></section>`;
+  }
+  const rentUI=(near,btns)=>`<div class="row"><select id="es">${opts(0)}</select></div><label><input type="checkbox" id="nb" ${near?'checked':''}> Ook de buren</label><div class="row">${btns}</div>`;
+  if(cur.type==='e')return`<section><h2>Gebeurtenis ${cur.i+1}</h2><p class="mut">Lees je kaart voor en kies wat erop staat.</p>${rentUI(false,b('Huur +1','rentChange(1)')+b('Huur -1','rentChange(-1)'))}<div class="row"><input id="amt" type="number" min="1" placeholder="Bedrag">${b('Ontvang','custom(1)')}${b('Betaal','custom(-1)')}</div><div class="row">${b('Naar gevangenis','toJail()')}${close}</div></section>`;
+  if(cur.type==='loc')return`<section><h2>Locatie</h2><p class="mut">Betaal M100 en ga naar een straat, of doe niets.</p><div class="row"><input id="fly" type="number" min="1" max="22" placeholder="Straatnummer">${b('Betaal en ga','fly()','go')}</div><p class="mut">Huisregel: ga naar een andere locatie.</p><div class="row"><select id="floc" aria-label="Andere locatie">${locs().map(k=>`<option value="${k}">vak ${k}, voor ${near(k)}</option>`).join('')}</select>${b('Betaal en ga','flyLoc()','go')}</div><div class="row">${close}</div></section>`;
+  if(cur.type==='d'){
+    const[text,t,v]=EV[cur.i];
+    const act=t==='money'?`<div class="row">${b('Uitvoeren',`evMoney(${v})`,'go')}</div>`:t==='jail'?`<div class="row">${b('Uitvoeren','cur=null;toJail()','go')}</div>`:rentUI(v,b('Uitvoeren',`rentChange(${t==='up'?1:-1})`,'go'));
+    return`<section><h2>${text}</h2>${act}</section>`;
+  }
+  const own=ST.map((s,i)=>i).filter(i=>S.st[i].o===cur.who);
+  return`<section><h2>Schuld: ${M(cur.amount)}</h2><p>Contant: ${M(S.p[cur.who].m)}. Kies straten om in te leveren.</p>${own.map(i=>`<label style="display:block"><input type="checkbox" class="sell" value="${i}"> ${ST[i][0]} (${M(ST[i][2])})</label>`).join('')}<div class="row">${b('Betaal schuld','settle()','go')}${b('Failliet','bankrupt()')}</div></section>`;
+}
+function render(){
+  const a=$('app');
+  if(!S){a.innerHTML=`<section><h2>Spelers</h2>${[0,1,2,3].map(i=>`<div class="row"><input id="n${i}" placeholder="Speler ${i+1}${i>1?' (mag leeg)':''}"></div>`).join('')}<div class="row">${b('Start spel','start()','go')}</div></section>`;return}
+  if(S.over){a.innerHTML=`<section><h2>${esc(S.over.loser)} is failliet</h2><ul>${S.over.list.map((x,n)=>`<li>${n+1}. ${esc(x.name)}: ${M(x.w)}</li>`).join('')}</ul><div class="row">${b('Terugdraaien','undo()')}${b('Nieuw spel','reset()','go')}</div></section>`;return}
+  const debt=cur&&cur.type==='debt';
+  const players=`<div class="players">${S.p.map((p,k)=>`<button class="${k===S.turn?'on':''}" ${debt?'disabled':''} onclick="cur=null;pick(${k})">${esc(p.name)}${p.jail?' 🔒':''}<b>${M(p.m)}</b></button>`).join('')}</div>`;
+  if(debt){a.innerHTML=players+panel()+b('Terugdraaien','undo()');return}
+  a.innerHTML=players+`
+  <section><h2>${esc(me().name)}: ${where(me())}</h2><div class="row"><input id="steps" type="number" min="2" max="12" inputmode="numeric" placeholder="Aantal stappen">${b('Lopen','move()','go')}</div>
+  <label style="display:block;margin-top:8px"><input type="checkbox" id="dbl"> Dubbel gegooid</label><div class="row">${b('Beurt klaar →','next()')}</div></section>`+panel()+`
+  <section><h2>Huisnummer</h2><div class="row"><input id="nr" type="number" min="1" max="22" inputmode="numeric" placeholder="Nummer 1-22">${b('Open','openNr()')}</div></section>
+  <div class="row" style="margin:0">${b('1 en 0',"setMode('code')",mode==='code'?'go':'')}${b('Uit programma',"setMode('prog')",mode==='prog'?'go':'')}</div>
+  ${mode==='code'?`<section><h2>Kaart scannen</h2><div class="lcd" id="code">${code||'...'}</div>
+  <div class="row">${b('1',"bit('1')",'bit')}${b('0',"bit('0')",'bit')}</div>
+  <div class="row">${b('⌫ Wis','wis()')}${b('Scan','scan()','go')}</div></section>`
+  :`<section><h2>Uit programma</h2><div class="row"><select id="ss" aria-label="Straat">${opts(0)}</select>${b('Open straat',"open_('s'+$('ss').value)")}</div>
+  <div class="row">${b('🎴 Trek gebeurteniskaart','draw()')}</div></section>`}
+  <section><h2>Geld en gevangenis</h2>
+  <div class="row">${me().jail?b('Betaal 100','bail()')+b('Dubbel gegooid','free()'):b('Naar gevangenis','toJail()')}</div>
+  <div class="row"><input id="amt2" type="number" min="1" placeholder="Bedrag">${b('Ontvang',"other(1)")}${b('Betaal',"other(-1)")}</div></section>
+  <section><h2>Overzicht</h2>${S.p.map((p,k)=>`<p style="margin:8px 0 0"><b>${esc(p.name)}</b> · ${M(p.m)}<br><span class="mut">Staat op: ${where(p)}</span></p><ul>${ST.map((x,i)=>S.st[i].o!==k?'':`<li onclick="open_('s${i}')"><span style="color:${COL[x[1]]}">■</span> ${i+1}. ${x[0]} · niveau ${S.st[i].l}</li>`).join('')||'<li class="mut">Geen straten</li>'}</ul>`).join('')}</section>
+  <section><h2>Nog niet gekocht</h2><ul>${ST.map((x,i)=>S.st[i].o!==null?'':`<li onclick="open_('s${i}');scrollTo(0,0)"><span style="color:${COL[x[1]]}">■</span> ${i+1}. ${x[0]} · ${M(x[2])}</li>`).join('')||'<li class="mut">Alles is verkocht.</li>'}</ul></section>
+  ${boardView()}
+  <section><details><summary>Bord en positie aanpassen</summary><p class="mut">Zet ${esc(me().name)} op het juiste vakje:</p><div class="row"><select id="pos">${BOARD.map((x,k)=>`<option value="${k}" ${k===(me().pos||0)?'selected':''}>vak ${k}: ${sqName(k)}</option>`).join('')}</select>${b('Zet','setPos()')}</div><p class="mut">Klopt het bord niet? Loop je eigen bord vanaf Start na, zet elk vakje goed en tik op Bord opslaan. De hoeken staan vast.</p>${[...draft].map((c,k)=>`<div class="row" style="align-items:center">${k%8===0?`<b style="flex-basis:100%">Zijde ${k/8+1}</b>`:''}<span>vakje ${k%8+1}</span><select onchange="setType(${k},this.value)">${Object.keys(TYPE).map(t=>`<option value="${t}" ${c===t?'selected':''}>${TYPE[t]}</option>`).join('')}</select></div>`).join('')}<p class="mut" id="count">${draft.split('S').length-1} van 22 straten</p><div class="row">${b('Bord opslaan','saveBoard()','go')}</div></details></section>
+  <div class="row">${b('↩ Terugdraaien','undo()')}${b('Nieuw spel','reset()')}</div>`;
+}
+function other(sign){
+  const a=Math.round(+$('amt2').value);
+  if(!(a>0))return say('Vul een bedrag in.');
+  snap();cur=null;
+  if(sign>0){me().m+=a;done(me().name+' ontvangt '+M(a)+'.')}
+  else if(pay(a,null))done(me().name+' betaalt '+M(a)+'.');
+}
+if(S&&S.v!==36){S.v=36;S.p.forEach(p=>p.pos=p.jail?9:0);put(KEY,S)}
+say(S?'Spel hervat.':'Voer de namen in.');render();
+</script>
+</body>
+</html>
